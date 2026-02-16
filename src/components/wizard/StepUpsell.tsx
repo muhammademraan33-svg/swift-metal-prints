@@ -5,6 +5,9 @@ import { ArrowRight, ArrowLeft, Search, Loader2, Upload, RotateCw } from "lucide
 import { standardSizes, calcMetalPrice, metalOptions } from "@/lib/pricing";
 import type { SelectedImage, MaterialChoice } from "./types";
 import { searchPhotos, getCuratedPhotos, type NormalizedPhoto } from "@/lib/artApi";
+import { checkImageDPI } from "@/lib/dpiChecker";
+import { uploadImage } from "@/lib/imageStorage";
+import { toast } from "sonner";
 
 interface Props {
   frontImage: string;
@@ -54,12 +57,54 @@ const StepUpsell = ({ frontImage, backImage, backUploadedFile, doubleSided, mate
     finally { setLoading(false); }
   }, []);
 
-  const handleUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const [uploading, setUploading] = useState(false);
+
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => { onUploadBack(reader.result as string); onToggleDouble(true); };
-    reader.readAsDataURL(file);
+
+    setUploading(true);
+    try {
+      // Check DPI
+      const dpiCheck = await checkImageDPI(file);
+      if (!dpiCheck.isValid) {
+        toast.warning("Low DPI Warning", {
+          description: dpiCheck.message,
+          duration: 5000,
+        });
+      }
+
+      // Upload to Supabase storage
+      const uploadResult = await uploadImage(file);
+      
+      if (uploadResult.success && uploadResult.url) {
+        onUploadBack(uploadResult.url);
+        onToggleDouble(true);
+        toast.success("Back image uploaded successfully");
+      } else {
+        // Fallback to data URL
+        const reader = new FileReader();
+        reader.onload = () => {
+          onUploadBack(reader.result as string);
+          onToggleDouble(true);
+        };
+        reader.readAsDataURL(file);
+      }
+    } catch (error) {
+      console.error("Upload error:", error);
+      toast.error("Upload failed", {
+        description: "Please try again or select a different image.",
+      });
+      // Fallback to data URL
+      const reader = new FileReader();
+      reader.onload = () => {
+        onUploadBack(reader.result as string);
+        onToggleDouble(true);
+      };
+      reader.readAsDataURL(file);
+    } finally {
+      setUploading(false);
+    }
   };
 
   return (

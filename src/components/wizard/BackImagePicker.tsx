@@ -5,6 +5,9 @@ import { Badge } from "@/components/ui/badge";
 import { Search, Loader2, Upload, ImagePlus, X } from "lucide-react";
 import type { SelectedImage } from "./types";
 import { searchPhotos, getCuratedPhotos, type NormalizedPhoto } from "@/lib/artApi";
+import { checkImageDPI } from "@/lib/dpiChecker";
+import { uploadImage } from "@/lib/imageStorage";
+import { toast } from "sonner";
 
 interface Props {
   backImage: SelectedImage | null;
@@ -19,6 +22,7 @@ const BackImagePicker = ({ backImage, backUploadedFile, upsellCost, onSelectBack
   const [query, setQuery] = useState("");
   const [photos, setPhotos] = useState<NormalizedPhoto[]>([]);
   const [loading, setLoading] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
     const loadCurated = async () => {
@@ -40,12 +44,45 @@ const BackImagePicker = ({ backImage, backUploadedFile, upsellCost, onSelectBack
     finally { setLoading(false); }
   }, []);
 
-  const handleUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => onUploadBack(reader.result as string);
-    reader.readAsDataURL(file);
+
+    setUploading(true);
+    try {
+      // Check DPI
+      const dpiCheck = await checkImageDPI(file);
+      if (!dpiCheck.isValid) {
+        toast.warning("Low DPI Warning", {
+          description: dpiCheck.message,
+          duration: 5000,
+        });
+      }
+
+      // Upload to Supabase storage
+      const uploadResult = await uploadImage(file);
+      
+      if (uploadResult.success && uploadResult.url) {
+        onUploadBack(uploadResult.url);
+        toast.success("Back image uploaded successfully");
+      } else {
+        // Fallback to data URL
+        const reader = new FileReader();
+        reader.onload = () => onUploadBack(reader.result as string);
+        reader.readAsDataURL(file);
+      }
+    } catch (error) {
+      console.error("Upload error:", error);
+      toast.error("Upload failed", {
+        description: "Please try again or select a different image.",
+      });
+      // Fallback to data URL
+      const reader = new FileReader();
+      reader.onload = () => onUploadBack(reader.result as string);
+      reader.readAsDataURL(file);
+    } finally {
+      setUploading(false);
+    }
   };
 
   const backUrl = backUploadedFile || backImage?.url;
@@ -81,10 +118,14 @@ const BackImagePicker = ({ backImage, backUploadedFile, upsellCost, onSelectBack
 
       {/* Upload + Search row */}
       <div className="flex items-center gap-2">
-        <label className="flex items-center gap-1.5 px-2.5 py-1.5 border border-dashed border-border hover:border-primary/50 rounded cursor-pointer transition-colors text-[11px] shrink-0">
-          <Upload className="w-3 h-3 text-primary" />
-          <span className="font-body text-foreground">Upload</span>
-          <input type="file" accept="image/*" className="hidden" onChange={handleUpload} />
+        <label className={`flex items-center gap-1.5 px-2.5 py-1.5 border border-dashed border-border hover:border-primary/50 rounded cursor-pointer transition-colors text-[11px] shrink-0 ${uploading ? 'opacity-50 cursor-not-allowed' : ''}`}>
+          {uploading ? (
+            <Loader2 className="w-3 h-3 text-primary animate-spin" />
+          ) : (
+            <Upload className="w-3 h-3 text-primary" />
+          )}
+          <span className="font-body text-foreground">{uploading ? "Uploading..." : "Upload"}</span>
+          <input type="file" accept="image/*" className="hidden" onChange={handleUpload} disabled={uploading} />
         </label>
         <form onSubmit={(e) => { e.preventDefault(); doSearch(query); }} className="flex gap-1.5 flex-1">
           <div className="relative flex-1">

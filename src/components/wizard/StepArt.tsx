@@ -3,9 +3,13 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Search, Loader2, Camera, Upload, ArrowRight } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Search, Loader2, Camera, Upload, ArrowRight, AlertCircle, CheckCircle2 } from "lucide-react";
 import type { SelectedImage } from "./types";
 import { searchPhotos, getCuratedPhotos, type NormalizedPhoto } from "@/lib/artApi";
+import { checkImageDPI } from "@/lib/dpiChecker";
+import { uploadImage } from "@/lib/imageStorage";
+import { toast } from "sonner";
 
 const genres = ["Fine Art", "Landscape", "Architecture", "Abstract", "Wildlife", "Botanical", "Aerial", "Ocean", "Portrait", "Cityscape"];
 
@@ -27,6 +31,8 @@ const StepArt = ({ image, uploadedFile, onSelect, onUpload, onNext }: Props) => 
   const [hasMore, setHasMore] = useState(true);
   const [activeQuery, setActiveQuery] = useState<string | null>(null); // null = curated
   const sentinelRef = useRef<HTMLDivElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [dpiResult, setDpiResult] = useState<{ isValid: boolean; message: string } | null>(null);
 
   const doSearch = useCallback(async (q: string) => {
     if (!q.trim()) return;
@@ -94,12 +100,59 @@ const StepArt = ({ image, uploadedFile, onSelect, onUpload, onNext }: Props) => 
     return () => observer.disconnect();
   }, [loadMore]);
 
-  const handleUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => onUpload(reader.result as string);
-    reader.readAsDataURL(file);
+
+    setUploading(true);
+    setDpiResult(null);
+
+    try {
+      // Check DPI first
+      const dpiCheck = await checkImageDPI(file);
+      setDpiResult({
+        isValid: dpiCheck.isValid,
+        message: dpiCheck.message,
+      });
+
+      // Warn user if DPI is low, but allow them to proceed
+      if (!dpiCheck.isValid) {
+        toast.warning("Low DPI Warning", {
+          description: dpiCheck.message,
+          duration: 5000,
+        });
+      }
+
+      // Upload to Supabase storage
+      const uploadResult = await uploadImage(file);
+      
+      if (uploadResult.success && uploadResult.url) {
+        // Use the stored URL instead of data URL
+        onUpload(uploadResult.url);
+        toast.success("Image uploaded successfully");
+      } else {
+        // Fallback to data URL if storage fails
+        const reader = new FileReader();
+        reader.onload = () => {
+          onUpload(reader.result as string);
+          toast.warning("Image uploaded (stored locally)", {
+            description: "Could not store in cloud storage. Image will be stored with order.",
+          });
+        };
+        reader.readAsDataURL(file);
+      }
+    } catch (error) {
+      console.error("Upload error:", error);
+      toast.error("Upload failed", {
+        description: "Please try again or select a different image.",
+      });
+      // Fallback to data URL
+      const reader = new FileReader();
+      reader.onload = () => onUpload(reader.result as string);
+      reader.readAsDataURL(file);
+    } finally {
+      setUploading(false);
+    }
   };
 
   const hasSelection = !!image || !!uploadedFile;
@@ -110,11 +163,23 @@ const StepArt = ({ image, uploadedFile, onSelect, onUpload, onNext }: Props) => 
 
       {/* Upload + Search row */}
       <div className="flex items-stretch gap-3 max-w-3xl mx-auto">
-        <label className="flex-1 flex flex-col items-center justify-center gap-2 px-6 py-4 border-2 border-dashed border-primary/40 hover:border-primary rounded-lg cursor-pointer transition-all bg-primary/5 hover:bg-primary/10 group">
-          <Upload className="w-6 h-6 text-primary group-hover:scale-110 transition-transform" />
-          <span className="font-body text-sm font-semibold text-foreground">Upload Your Photo</span>
-          <span className="font-body text-xs text-muted-foreground">JPG, PNG, TIFF</span>
-          <input type="file" accept="image/*" className="hidden" onChange={handleUpload} />
+        <label className={`flex-1 flex flex-col items-center justify-center gap-2 px-6 py-4 border-2 border-dashed border-primary/40 hover:border-primary rounded-lg cursor-pointer transition-all bg-primary/5 hover:bg-primary/10 group ${uploading ? 'opacity-50 cursor-not-allowed' : ''}`}>
+          {uploading ? (
+            <Loader2 className="w-6 h-6 text-primary animate-spin" />
+          ) : (
+            <Upload className="w-6 h-6 text-primary group-hover:scale-110 transition-transform" />
+          )}
+          <span className="font-body text-sm font-semibold text-foreground">
+            {uploading ? "Uploading..." : "Upload Your Photo"}
+          </span>
+          <span className="font-body text-xs text-muted-foreground">JPG, PNG, TIFF (300 DPI recommended)</span>
+          <input 
+            type="file" 
+            accept="image/*" 
+            className="hidden" 
+            onChange={handleUpload}
+            disabled={uploading}
+          />
         </label>
 
         <div className="flex items-center">
@@ -200,6 +265,20 @@ const StepArt = ({ image, uploadedFile, onSelect, onUpload, onNext }: Props) => 
 
       {!loading && searched && photos.length === 0 && (
         <p className="text-center text-muted-foreground font-body py-4 text-sm">No results found. Try a different term.</p>
+      )}
+
+      {/* DPI Validation Alert */}
+      {dpiResult && (
+        <Alert className={`max-w-3xl mx-auto ${dpiResult.isValid ? 'border-primary/50 bg-primary/5' : 'border-yellow-500/50 bg-yellow-500/5'}`}>
+          {dpiResult.isValid ? (
+            <CheckCircle2 className="h-4 w-4 text-primary" />
+          ) : (
+            <AlertCircle className="h-4 w-4 text-yellow-500" />
+          )}
+          <AlertDescription className="font-body text-sm">
+            {dpiResult.message}
+          </AlertDescription>
+        </Alert>
       )}
 
       {/* Selected preview + continue */}
